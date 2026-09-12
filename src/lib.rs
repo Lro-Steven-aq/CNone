@@ -1,5 +1,6 @@
-pub mod ast;
-pub mod vm;
-pub mod ir;
+// pub mod ast;
+// pub mod vm;
+// pub mod ir;
 pub mod lexer;
 pub mod preprocessor;
+pub mod parser;
