@@ -4,3 +4,6 @@
 pub mod lexer;
 pub mod preprocessor;
 pub mod parser;
+pub mod value;
+pub mod errors;
+pub mod types;
