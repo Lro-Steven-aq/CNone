@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::ops::Range;
-use twox_hash::XxHash64;
 
 use logos::Span;
 
 use crate::errors::OError;
+use crate::parser::expressions::Expression;
 use crate::parser::functions::FunctionSlotTable;
 use crate::parser::stmt::Statement;
 use crate::parser::variables::{
@@ -27,8 +27,10 @@ pub struct Program {
 
     functions: Vec<Function>,
     function_slot_table: FunctionSlotTable,
+    function_index: usize,
     variable_slot_table: VariableSlotTable,
     variable_value_vector: VariableValueVector,    // [(Type, Value)]
+    variable_index: usize,
 
     errors: Vec<OError>,  // collection of errors
 }
@@ -42,12 +44,14 @@ impl Program {
             function_slot_table: FunctionSlotTable { 
                 table: HashMap::new(), 
             },
+            function_index: 0,
             variable_slot_table: VariableSlotTable { 
                 table: HashMap::new(), 
             },
             variable_value_vector: VariableValueVector { 
                 vector: Vec::new(),
             },
+            variable_index: 0,
             errors: Vec::new(),
         }
     }
@@ -67,9 +71,11 @@ impl Program {
 
     fn parse_variables(&mut self) -> Result<(), OError> {
         if self.peek() == Token::Var {
+            self.variable_index += 1;
+
             self.next();
             let identifier = self.expect_identifier()?;
-            let slot = XxHash64::oneshot(SEED, identifier.clone().as_bytes()) as usize;
+            let slot = self.variable_index;
             self.variable_slot_table.table.insert(identifier.clone(), slot);
             let typ = self.parse_type()?;
             let value = self.parse_type_value()?;
@@ -85,17 +91,20 @@ impl Program {
         }
          */
         if self.peek() == Token::Function {
+            self.function_index += 1;
+
             self.next();
             let function_name = self.expect_identifier()?;
             self.expect(Token::LParen)?;
             self.parse_function_params()?;
             self.expect(Token::RParen);
-            self.function_slot_table.table.insert(function_name.clone(), XxHash64::oneshot(0, function_name.clone().as_bytes()) as usize);
+            let slot = self.function_index;
+            self.function_slot_table.table.insert(function_name.clone(), slot);
             self.expect(Token::LBrace)?;
             self.parse_function_body()?;
             self.expect(Token::RBrace)?;
             // let function = Function::new(name, slot, params, body)
-            compile_error!("Unfinished.")
+            unimplemented!("Unfinished.")
         } 
         Ok(())
     }
@@ -159,6 +168,14 @@ impl Program {
 
         // }
         // Ok(())
+        unimplemented!()
+    }
+
+    fn build_expression(&mut self) -> Result<Expression, OError> {
+        unimplemented!()
+    }
+
+    fn build_statement(&mut self) -> Result<Statement, OError> {
         unimplemented!()
     }
 }
