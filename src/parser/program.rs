@@ -6,6 +6,7 @@ use logos::Span;
 
 use crate::errors::OError;
 use crate::parser::functions::FunctionSlotTable;
+use crate::parser::stmt::Statement;
 use crate::parser::variables::{
     Variable,
     VariableSlotTable, 
@@ -25,7 +26,6 @@ pub struct Program {
     current: usize,
 
     functions: Vec<Function>,
-    global_variables: Vec<Variable>,
     function_slot_table: FunctionSlotTable,
     variable_slot_table: VariableSlotTable,
     variable_value_vector: VariableValueVector,    // [(Type, Value)]
@@ -38,7 +38,7 @@ impl Program {
             tokens, 
             current: 0,
             functions: Vec::new(), 
-            global_variables: Vec::new(),
+
             function_slot_table: FunctionSlotTable { 
                 table: HashMap::new(), 
             },
@@ -54,13 +54,20 @@ impl Program {
 
     pub fn parse(&mut self) {
         while !self.is_eof() {
-            self.parse_variables();
-            self.parse_functions();
+            match self.parse_variables() {
+                Ok(()) => {},
+                Err(e) => self.errors.push(e),
+            }
+            match self.parse_functions() {
+                Ok(()) => {},
+                Err(e) => self.errors.push(e),
+            }
         }
     }
 
     fn parse_variables(&mut self) -> Result<(), OError> {
         if self.peek() == Token::Var {
+            self.next();
             let identifier = self.expect_identifier()?;
             let slot = XxHash64::oneshot(SEED, identifier.clone().as_bytes()) as usize;
             self.variable_slot_table.table.insert(identifier.clone(), slot);
@@ -71,11 +78,26 @@ impl Program {
         Ok(())
     }
 
-    fn parse_functions(&mut self) {
-        // if self.peek() == Token::Function {
-        //     let function_name = self.expect_identifier();
-        // }
-        unimplemented!()
+    fn parse_functions(&mut self) -> Result<(), OError> {
+        /*
+        function hello(int i) {
+            print(i);
+        }
+         */
+        if self.peek() == Token::Function {
+            self.next();
+            let function_name = self.expect_identifier()?;
+            self.expect(Token::LParen)?;
+            self.parse_function_params()?;
+            self.expect(Token::RParen);
+            self.function_slot_table.table.insert(function_name.clone(), XxHash64::oneshot(0, function_name.clone().as_bytes()) as usize);
+            self.expect(Token::LBrace)?;
+            self.parse_function_body()?;
+            self.expect(Token::RBrace)?;
+            // let function = Function::new(name, slot, params, body)
+            compile_error!("Unfinished.")
+        } 
+        Ok(())
     }
 
     fn parse_type_value(&mut self) -> Result<Value, OError> {
@@ -103,6 +125,42 @@ impl Program {
         }
     }
 
+    fn parse_function_params(&mut self) -> Result<Vec<(Type, String)>, OError> {
+        // type1 para1, type2 para2
+        let mut params = Vec::new();
+        while self.peek() != Token::RParen {
+            let typ = self.parse_type()?;
+            let param = self.expect_identifier()?;
+            params.push((typ, param));
+            self.next();
+        }
+        Ok(params)
+    }
+
+    fn parse_function_body(&mut self) -> Result<(), OError> {
+        self.parse_statements()?;
+        Ok(())
+    }
+
+    fn parse_statements(&mut self) -> Result<(), OError> {
+        // let k = self.peek();
+        // match k {
+        //     Token::Identifier(identifier) => {
+        //         self.next();
+        //         if self.peek() == Token::Assign {
+        //             self.parse_assign()?;
+        //         } else {
+        //             self.parse_variable_value()?;
+        //         }
+        //     }
+        //     Token::IntegerValue(int) => {}
+        //     Token::CharValue(ch) => {}
+        //     Token::FloatValue(float) => {}
+
+        // }
+        // Ok(())
+        unimplemented!()
+    }
 }
 
 

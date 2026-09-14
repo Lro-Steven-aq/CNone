@@ -7,7 +7,7 @@ pub enum Statement {
     Expression(Expression),
     VariableDefinitions(Variable),
     /*
-        there is no return.
+        there is no "return".
         because the variable table, where the variable stored is global.
      */
     While(Condition, Block),
