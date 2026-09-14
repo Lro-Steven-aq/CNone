@@ -109,6 +109,9 @@ pub enum Token {
         lex.slice().to_string()
     })]
     Identifier(String),
+
+    #[end]
+    EOF,
 }
 
 pub fn tokenize(input: &str) -> Result<Vec<(Token, Range<usize>)>, Vec<errors::OError>> {
@@ -122,6 +125,7 @@ pub fn tokenize(input: &str) -> Result<Vec<(Token, Range<usize>)>, Vec<errors::O
             Err(_) => errors.push(errors::OError::new("无法识别的Token.".to_string(), span)),
         }
     }
+    tokens.push((Token::EOF, input.len()..input.len()));
 
     if errors.is_empty() {
         Ok(tokens)

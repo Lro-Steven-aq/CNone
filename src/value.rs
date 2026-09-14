@@ -24,8 +24,6 @@ fn test_value() {
     // real value stored by tables.
     let mut v = Value {string: "26.087".to_string()};
     println!("{:?}", v.to::<f64>());
-    v = Value { string: "\"V?\"".to_string() };
-    println!("{:?}", v.to::<String>());
-    v = Value { string: "9.0".to_string() };
-    println!("{:?}", v.to::<i64>());
+    let r = Value {string: "1".to_string()};
+    println!("v + r = {}", v.to::<f64>().unwrap() + r.to::<i64>().unwrap() as f64);
 }

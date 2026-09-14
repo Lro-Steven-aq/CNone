@@ -1,30 +1,42 @@
 use std::collections::HashMap;
+use std::ops::Range;
+use twox_hash::XxHash64;
 
 use logos::Span;
 
+use crate::errors::OError;
 use crate::parser::functions::FunctionSlotTable;
 use crate::parser::variables::{
     Variable,
     VariableSlotTable, 
-    VariableValueTable
+    VariableValueVector,
 };
+use crate::types::Type;
+use crate::value::Value;
 
 use super::lexer::Token;
 use super::functions::Function;
 
+pub const SEED: u64 = 0;
+
+
 pub struct Program {
     tokens: Vec<(Token, Span)>,
+    current: usize,
 
     functions: Vec<Function>,
     global_variables: Vec<Variable>,
     function_slot_table: FunctionSlotTable,
     variable_slot_table: VariableSlotTable,
-    variable_value_table: VariableValueTable,
+    variable_value_vector: VariableValueVector,    // [(Type, Value)]
+
+    errors: Vec<OError>,  // collection of errors
 }
 impl Program {
     pub fn new(tokens: Vec<(Token, Span)>) -> Self {
         Self { 
             tokens, 
+            current: 0,
             functions: Vec::new(), 
             global_variables: Vec::new(),
             function_slot_table: FunctionSlotTable { 
@@ -33,14 +45,114 @@ impl Program {
             variable_slot_table: VariableSlotTable { 
                 table: HashMap::new(), 
             },
-            variable_value_table: VariableValueTable { 
-                table: Vec::new(),
-            }
+            variable_value_vector: VariableValueVector { 
+                vector: Vec::new(),
+            },
+            errors: Vec::new(),
         }
     }
 
     pub fn parse(&mut self) {
+        while !self.is_eof() {
+            self.parse_variables();
+            self.parse_functions();
+        }
+    }
+
+    fn parse_variables(&mut self) -> Result<(), OError> {
+        if self.peek() == Token::Var {
+            let identifier = self.expect_identifier()?;
+            let slot = XxHash64::oneshot(SEED, identifier.clone().as_bytes()) as usize;
+            self.variable_slot_table.table.insert(identifier.clone(), slot);
+            let typ = self.parse_type()?;
+            let value = self.parse_type_value()?;
+            self.variable_value_vector.vector.push((typ, value));
+        }
+        Ok(())
+    }
+
+    fn parse_functions(&mut self) {
+        // if self.peek() == Token::Function {
+        //     let function_name = self.expect_identifier();
+        // }
         unimplemented!()
     }
 
+    fn parse_type_value(&mut self) -> Result<Value, OError> {
+        let typ = self.peek();
+
+        self.next();
+        match typ {
+            Token::CharValue(ch) => Ok(Value::new(ch.to_string())),
+            Token::IntegerValue(int) => Ok(Value::new(int.to_string())),
+            Token::FloatValue(float) => Ok(Value::new(float.to_string())),
+            _ => Err(OError::new(format!("[Unknown Type]: {:?}", typ), self.peek_span()))
+        }
+    }
+
+    fn parse_type(&mut self) -> Result<Type, OError> {
+        let typ = self.peek();
+        let span = self.peek_span();
+
+        self.next();
+        match typ {
+            Token::Char => Ok(Type::CHAR),
+            Token::Integer => Ok(Type::INT),
+            Token::Float => Ok(Type::FLOAT),
+            _ => Err(OError::new(format!("Unknown/Unsupported Type: {:?}", typ), span))
+        }
+    }
+
+}
+
+
+impl Program {
+    // functions here should return {Result<T, U>} if error may occur.
+    fn expect(&mut self, token: Token) -> Result<(), OError> {
+        let t = self.peek();
+        if t == token {
+            self.next();
+            Ok(())
+        } else {
+            Err(
+                OError::new(
+                    format!(
+                        "Expected {:?}, found {:?}.", token, t
+                    ), 
+                    self.peek_span()
+                ))
+        }
+    }
+
+    fn expect_identifier(&mut self) -> Result<String, OError> {
+        let current = self.peek();
+        let span = self.peek_span();
+
+        self.next();
+        match current {
+            Token::Identifier(identifier) => {
+                self.next();
+                Ok(identifier)
+            }
+            _ => {
+                Err(OError::new(format!("Expected identifier at {:?}", span), span))
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Token {
+        self.tokens.get(self.current).expect("Out of range").0.clone()
+    }
+
+    fn next(&mut self) {
+        self.current += 1;
+    }
+
+    fn peek_span(&mut self) -> Range<usize> {
+        self.tokens.get(self.current).expect("Out of range").1.clone()
+    }
+
+    fn is_eof(&mut self) -> bool {
+        self.peek() == Token::EOF
+    }
 }

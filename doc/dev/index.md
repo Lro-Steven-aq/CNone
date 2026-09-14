@@ -1,0 +1,1 @@
+![structure of this cnone project](../../cnone-structure.drawio.svg)

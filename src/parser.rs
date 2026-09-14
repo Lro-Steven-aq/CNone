@@ -27,13 +27,6 @@ pub fn parse(tokenstream: Vec<(Token, Range<usize>)>) -> Program {
 }
 
 #[test]
-fn test_execute_panic() {
-    use logos::Span;
-
-    let errors: Vec<Box<dyn IError>> = vec![
-        Box::new(OError::new("msg".to_string(), Span { start: 0, end: 9})),
-        Box::new(OError::new("msg8".to_string(), Span { start: 10, end: 29})),
-        Box::new(OError::new("?<>!@{".to_string(), Span { start: 30, end: 50})),
-    ];
-    // __execute_panic(errors);
+fn test_parse() {
+    unimplemented!()
 }

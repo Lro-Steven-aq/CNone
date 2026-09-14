@@ -14,6 +14,6 @@ pub struct VariableSlotTable {
     pub table: HashMap<String, usize>,
 }
 
-pub struct VariableValueTable {
-    pub table: Vec<Value>
+pub struct VariableValueVector {
+    pub vector: Vec<(Type, Value)>,
 }
