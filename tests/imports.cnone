@@ -1,0 +1,6 @@
+@import "import_lib.cnone"
+@import stdlib
+
+function main() Noreturn {
+    helper();
+}

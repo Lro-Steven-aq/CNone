@@ -1,0 +1,12 @@
+function greet(String name) Noreturn {
+    string s = "Hello, ";
+    s.concat(name);
+    print(s);
+}
+
+function main() Noreturn {
+    greet("cnone");
+    String t = "a".concat("b");
+    print(t);
+    print("quote: \" and slash: \\");
+}

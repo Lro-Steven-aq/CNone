@@ -1,0 +1,10 @@
+function main(int n/*, Noreturn d*/) Noreturn {
+    int a;
+    a=9;
+    /*
+    if (a*a>0){ // true
+        print(1);
+    }
+    */
+    print(a);
+}

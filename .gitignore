@@ -1,0 +1,6 @@
+.vscode/
+target/
+Cargo.lock
+compiler-script.py
+out
+*.ir
