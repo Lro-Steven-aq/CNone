@@ -1,109 +1,78 @@
+use std::{
+    error::Error,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-use std::error::Error;
-use toml::{self, Value};
 use clap::Parser;
 
-use crate::errors::{IError, OError, UError};
+use crate::backend::{self, CompiledProgram};
+use crate::lexer::tokenize;
+use crate::parser::parse;
+use crate::preprocessor::Preprocessor;
 
 #[derive(Parser, Debug)]
 #[clap(author, about, long_about = None)]
 pub struct Args {
-    // #[arg(required_unless_present = "version")]
-    file_path: Option<String>,
-
-    #[arg(long, short, conflicts_with_all = [
-        "file_path",
-        "author"
-        ])]
-    version: bool,
+    pub file_path: Option<String>,
 
     #[arg(long, short)]
-    output: Option<String>,
-
-    #[arg(long, conflicts_with_all = [
-        "file_path",
-        "version"
-    ])]
-    author: bool,
-
+    pub output: Option<String>,
 }
 
 impl Args {
-    pub fn version(&self) -> Result<String, Box<dyn Error>> {
-        let err = Box::new(UError {message: "No version found".to_string()});
-        if self.version {
-            let content = include_str!("../Cargo.toml");
-            let table = content.parse::<toml::Table>()?;
-            match table["package"]["version"].as_str() {
-                Some(string) => Ok(string.to_string()),
-                None => Err(err),
-            }
-        } else {
-            Err(err)
+    pub fn compile(&self) -> Result<(), Box<dyn Error>> {
+        let input = self
+            .file_path
+            .as_deref()
+            .ok_or_else(|| io::Error::other("an input file is required"))?;
+
+        let source = fs::read_to_string(input)?;
+        let mut preprocessor = Preprocessor::new(&source);
+        let tokens = tokenize(preprocessor.preprocess())
+            .map_err(|errors| io::Error::other(format!("lexer error(s): {errors:?}")))?;
+
+        let program = parse(tokens);
+        if !program.errors.is_empty() {
+            return Err(io::Error::other(format!("parser error(s): {:?}", program.errors)).into());
         }
+
+        let compiled =
+            backend::compile(&program).map_err(|error| io::Error::other(error.to_string()))?;
+
+        let output = self
+            .output
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_output_path(input));
+
+        compiled
+            .write_to(&output)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+
+        println!("wrote {}", output.display());
+        if !compiled.libraries.is_empty() {
+            let lib_dir = CompiledProgram::library_dir(&output);
+            println!(
+                "wrote {} function module(s) to {}",
+                compiled.libraries.len(),
+                lib_dir.display()
+            );
+            println!(
+                "run with: VM_LIB_PATH={} vm_runtime run {}",
+                lib_dir.display(),
+                output.display()
+            );
+        } else {
+            println!("run with: vm_runtime run {}", output.display());
+        }
+
+        Ok(())
     }
-    // pub fn author(&self) -
 }
 
-#[cfg(test)]
-mod test_ {
-    use clap::Parser;
-    use super::Args;
-
-    #[test]
-    fn test_args_file_parser() {
-        let result = Args::try_parse_from(
-            [
-                "cnone", 
-                "./parser"
-                ]
-            ).unwrap();
-        assert_ne!(result.file_path, None);
-    }
-
-    #[test]
-    fn test_args_version() {
-        let result = Args::try_parse_from(
-            [
-                "cnone",
-                "--version"
-            ]
-        ).unwrap();
-        assert!(result.version);
-    }
-
-    #[test]
-    fn test_author() {
-        let result = Args::try_parse_from(
-            [
-                "cnone",
-                "--author"
-            ]
-        ).unwrap();
-        assert!(result.author);
-    }
-
-    #[test]
-    fn test_main() {
-        let result = Args::try_parse_from(
-            [
-                "cnone",
-                "./.././doc/./dev/cnone-structure.drawio.svg",
-                "-o",
-                "./em"
-            ]
-        ).unwrap();
-        println!("{:#?}", result);
-    }
-
-    #[test]
-    fn test_function_version() {
-        let result = Args::try_parse_from(
-            [
-                "cnone",
-                "-v"
-            ]
-        ).unwrap();
-        println!("{:?}", result.version())
-    }
+fn default_output_path(input: &str) -> PathBuf {
+    let mut output = Path::new(input).to_path_buf();
+    output.set_extension("ir");
+    output
 }

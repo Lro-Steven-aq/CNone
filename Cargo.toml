@@ -2,6 +2,7 @@
 name = "cnone"
 version = "0.1.0"
 edition = "2024"
+author = "Dusty Feather, email: Lr.S.aq@foxmail.com"
 
 [dependencies]
 postcard = "1.1.3"
@@ -10,3 +11,8 @@ logos = "0.16.1"
 thiserror = "2.0.20"
 clap = { version = "4.6.6", features = ["derive"]}
 toml = "1.1.6"
+
+# The backend is the VM in ../vm. We reuse its instruction set and its
+# binary IR encoder instead of reimplementing a target format here.
+vm_core = { path = "../vm/crates/vm_core" }
+vm_compiler = { path = "../vm/crates/vm_compiler" }

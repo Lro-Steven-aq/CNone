@@ -1,26 +1,33 @@
-
 use std::collections::HashMap;
 
 use crate::parser::stmt::Statement;
+use crate::types::Type;
 
-use super::expressions::Expression;
-
+#[derive(Debug, PartialEq, Clone)]
 pub struct Function {
-    name:  String,
-    slot: usize,
-
-    params: Option<Vec<Expression>>,
-    body: Vec<Statement>,
+    pub name: String,
+    pub return_type: Option<Type>,
+    pub params: Vec<(Type, String)>,
+    pub body: Vec<Statement>,
 }
+
 impl Function {
-    pub fn new(name: String, 
-        slot: usize, 
-        params: Option<Vec<Expression>>, 
-        body: Vec<Statement>) -> Self {
-        Self { name, slot, params, body }
+    pub fn new(
+        name: String,
+        return_type: Option<Type>,
+        params: Vec<(Type, String)>,
+        body: Vec<Statement>,
+    ) -> Self {
+        Self {
+            name,
+            return_type,
+            params,
+            body,
+        }
     }
 }
 
+#[derive(Debug, PartialEq, Clone)]
 pub struct FunctionSlotTable {
     pub table: HashMap<String, usize>,
 }

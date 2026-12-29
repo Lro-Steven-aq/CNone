@@ -44,7 +44,27 @@ impl Preprocessor {
         let mut chars = content.chars().peekable();
         // 一个与content一样大小的容器，存放结果。
         let mut result = String::with_capacity(content.len());
+        let mut quote: Option<char> = None;
+
         while let Some(_char) = chars.next() {
+            // Comment markers inside string or character literals are data.
+            if let Some(delimiter) = quote {
+                result.push(_char);
+                if _char == '\\' {
+                    if let Some(escaped) = chars.next() {
+                        result.push(escaped);
+                    }
+                } else if _char == delimiter {
+                    quote = None;
+                }
+                continue;
+            }
+            if _char == '"' || _char == '\'' {
+                quote = Some(_char);
+                result.push(_char);
+                continue;
+            }
+
             if _char == '/' {
                 //先看一下是不是单行注释。"//'
                 match chars.peek() {
@@ -233,8 +253,26 @@ impl Preprocessor {
     fn replace_word(&self, text: &str, name: &str, value: &str) -> String {
         let mut result = String::new();
         let mut chars = text.chars().peekable();
+        let mut quote: Option<char> = None;
 
         while let Some(_char) = chars.next() {
+            if let Some(delimiter) = quote {
+                result.push(_char);
+                if _char == '\\' {
+                    if let Some(escaped) = chars.next() {
+                        result.push(escaped);
+                    }
+                } else if _char == delimiter {
+                    quote = None;
+                }
+                continue;
+            }
+            if _char == '"' || _char == '\'' {
+                quote = Some(_char);
+                result.push(_char);
+                continue;
+            }
+
             if _char.is_alphanumeric() || _char == '_' {
                 let mut word = String::new();
                 word.push(_char);

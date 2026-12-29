@@ -1,0 +1,5 @@
+function main() Noreturn {
+    string name = "He";
+    name.concat("llo");
+    print(name);
+}

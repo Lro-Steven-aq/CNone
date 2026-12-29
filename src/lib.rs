@@ -1,10 +1,12 @@
 // pub mod ast;
 // pub mod vm;
 // pub mod ir;
-pub mod lexer;
-pub mod preprocessor;
-pub mod parser;
-pub mod value;
+pub mod backend;
+pub mod code_generator;
 pub mod errors;
+pub mod lexer;
+pub mod parser;
+pub mod preprocessor;
 pub mod types;
 pub mod ui;
+pub mod value;
