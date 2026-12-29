@@ -1,26 +1,26 @@
-## 我想要写一个 Compiler.
-现已实现了简单的词法分析器（我 \*\*的 C 语言真标准多且灵活，算了，还不如自己设计一个语言。）<br/>
-（我称这个compiler为cnone就是因为这个原因的）
-我把注释处理放到了预处理（尽管我还没有开始写）
+# CNone
+一个简单的编译器及其语言。
+我把注释处理放到了预处理
 
 ### 如何运行
 1. 安装[Rust](https://rust-lang.org/)
-2. 先构建后端 [VM](../vm)：
+   安装[Git](https://git-scm.com)
+2. 先构建后端 [VMASM](https://github.com/Lro-Steven-aq/vmasm)：
    ```shell
-   cd ../vm
+   git clone https://github.com/Lro-Steven-aq/vmasm.git
    cargo build --release
    ```
 3. 回到本目录，编译 cnone 程序（默认输出到同名的 `.ir` 文件）：
    ```shell
-   cargo run --release -- tests/test.cnone
+   cargo run --release -- tests/test.cnone -o tests/test.ir
    ```
-4. 用 VM 运行生成的 IR：
+4. 用 VMASM 运行生成的 IR：
    ```shell
-   ../vm/target/release/vm_runtime run tests/test.ir
+   vm_runtime run tests/test.ir
    ```
 
 ### 后端
-后端直接使用 `../vm` 中的 `vm_core` 与 `vm_compiler`（见 `Cargo.toml` 的 path 依赖），
+后端直接使用 `VMASM` 中的 `vm_core` 与 `vm_compiler`（见 `Cargo.toml` 的 path 依赖），
 不再单独实现一套 IR。
 
 - `main` 函数会被编译为入口模块（即 `-o` 指定的文件）。
