@@ -19,10 +19,12 @@ use crate::parser::stmt::Statement;
 use crate::parser::variables::Variable;
 use crate::types::Type;
 
+const SCRATCH_SLOTS: usize = 64;
+const GLOBAL_SCOPE: &str = "g";
+const FUNCTION_SCOPE_PREFIX: &str = "f/";
 const LOCAL_SEPARATOR: &str = "::";
 
-/// A generated module, before it is turned into binary IR.  
-/// The unit of a program.
+/// A generated module, before it is turned into binary IR.
 pub struct GeneratedModule {
     pub instructions: Vec<Instruction>,
     pub constant_pool: ConstantPool,
@@ -33,13 +35,25 @@ pub struct GeneratedModule {
 pub struct SymbolTable {
     pub slots: HashMap<String, usize>,
     pub types: HashMap<String, Type>,
+    /// Parameter types of user-defined functions (used for call checking).
+    pub functions: HashMap<String, Vec<Type>>,
+}
+
+/// One lexical scope while generating code.
+#[derive(Clone)]
+struct ScopeFrame {
+    bindings: HashMap<String, (usize, Type)>,
+    /// String-valued variables that must be released when this scope ends.
+    release_slots: Vec<usize>,
 }
 
 /// Generates VM instructions for one module (the entry program or one
 /// function).
 pub struct CodeGenerator {
     symbols: SymbolTable,
-    function: Option<String>,
+    scopes: Vec<ScopeFrame>,
+    available_scratch: Vec<usize>,
+    scratch_base: usize,
 
     code: Vec<Instruction>,
     pool: ConstantPool,
@@ -50,10 +64,20 @@ pub struct CodeGenerator {
 }
 
 impl CodeGenerator {
-    pub fn new(symbols: SymbolTable, function: Option<&str>) -> Self {
+    pub fn new(symbols: SymbolTable) -> Self {
+        let scratch_base = symbols
+            .slots
+            .values()
+            .copied()
+            .max()
+            .map(|slot| slot + 1)
+            .unwrap_or(0);
+        let available_scratch = (scratch_base..scratch_base + SCRATCH_SLOTS).collect();
         Self {
             symbols,
-            function: function.map(|name| name.to_string()),
+            scopes: Vec::new(),
+            available_scratch,
+            scratch_base,
             code: Vec::new(),
             pool: ConstantPool::new(),
             labels: HashMap::new(),
@@ -72,78 +96,94 @@ impl CodeGenerator {
     pub fn collect_symbols(program: &Program) -> SymbolTable {
         let mut symbols = SymbolTable::default();
         let mut next_slot = 0usize;
+        let global_scope = Self::global_scope_path();
 
         for variable in &program.globals {
             Self::insert_symbol(
                 &mut symbols,
                 &mut next_slot,
-                Self::global_key(&variable.name),
+                Self::declaration_key(&global_scope, &variable.name),
                 variable.typ.clone(),
             );
         }
 
         for function in &program.functions {
+            let scope = Self::function_scope_path(&function.name);
             for (typ, parameter) in &function.params {
                 Self::insert_symbol(
                     &mut symbols,
                     &mut next_slot,
-                    Self::local_key(&function.name, parameter),
+                    Self::declaration_key(&scope, parameter),
                     typ.clone(),
                 );
             }
-            for statement in &function.body {
-                Self::collect_statement(
-                    statement,
-                    Some(&function.name),
-                    &mut symbols,
-                    &mut next_slot,
-                );
-            }
+            Self::collect_statements(&function.body, &scope, &mut symbols, &mut next_slot);
+            symbols.functions.insert(
+                function.name.clone(),
+                function.params.iter().map(|(typ, _)| typ.clone()).collect(),
+            );
         }
 
-        // Top-level statements share the global namespace.
-        for statement in &program.statements {
-            Self::collect_statement(statement, None, &mut symbols, &mut next_slot);
-        }
+        Self::collect_statements(
+            &program.statements,
+            &global_scope,
+            &mut symbols,
+            &mut next_slot,
+        );
 
         symbols
     }
 
-    fn collect_statement(
-        statement: &Statement,
-        function: Option<&str>,
+    fn collect_statements(
+        statements: &[Statement],
+        scope_path: &str,
         symbols: &mut SymbolTable,
         next_slot: &mut usize,
     ) {
-        match statement {
-            Statement::VariableDefinitions(variable) => {
-                let key = match function {
-                    Some(function) => Self::local_key(function, &variable.name),
-                    None => Self::global_key(&variable.name),
-                };
-                Self::insert_symbol(symbols, next_slot, key, variable.typ.clone());
-            }
-            Statement::Block(block) => {
-                for statement in block {
-                    Self::collect_statement(statement, function, symbols, next_slot);
+        for (index, statement) in statements.iter().enumerate() {
+            match statement {
+                Statement::VariableDefinitions(variable) => {
+                    Self::insert_symbol(
+                        symbols,
+                        next_slot,
+                        Self::declaration_key(scope_path, &variable.name),
+                        variable.typ.clone(),
+                    );
                 }
-            }
-            Statement::If(_, then_block, else_block) => {
-                for statement in then_block {
-                    Self::collect_statement(statement, function, symbols, next_slot);
+                Statement::Block(block) => {
+                    Self::collect_statements(
+                        block,
+                        &Self::block_scope_path(scope_path, index),
+                        symbols,
+                        next_slot,
+                    );
                 }
-                if let Some(else_block) = else_block {
-                    for statement in else_block {
-                        Self::collect_statement(statement, function, symbols, next_slot);
+                Statement::If(_, then_block, else_block) => {
+                    Self::collect_statements(
+                        then_block,
+                        &Self::if_then_scope_path(scope_path, index),
+                        symbols,
+                        next_slot,
+                    );
+                    if let Some(else_block) = else_block {
+                        Self::collect_statements(
+                            else_block,
+                            &Self::if_else_scope_path(scope_path, index),
+                            symbols,
+                            next_slot,
+                        );
                     }
                 }
-            }
-            Statement::While(_, body) => {
-                for statement in body {
-                    Self::collect_statement(statement, function, symbols, next_slot);
+                Statement::While(_, body) => {
+                    Self::collect_statements(
+                        body,
+                        &Self::while_body_scope_path(scope_path, index),
+                        symbols,
+                        next_slot,
+                    );
                 }
+                Statement::Expression(_) => {}
             }
-            Statement::Expression(_) => {}
         }
     }
 
@@ -155,12 +195,32 @@ impl CodeGenerator {
         }
     }
 
-    fn global_key(name: &str) -> String {
-        name.to_string()
+    fn global_scope_path() -> String {
+        GLOBAL_SCOPE.to_string()
     }
 
-    fn local_key(function: &str, name: &str) -> String {
-        format!("{function}{LOCAL_SEPARATOR}{name}")
+    fn function_scope_path(name: &str) -> String {
+        format!("{FUNCTION_SCOPE_PREFIX}{name}")
+    }
+
+    fn block_scope_path(scope_path: &str, index: usize) -> String {
+        format!("{scope_path}/{index}")
+    }
+
+    fn if_then_scope_path(scope_path: &str, index: usize) -> String {
+        format!("{scope_path}/{index}.then")
+    }
+
+    fn if_else_scope_path(scope_path: &str, index: usize) -> String {
+        format!("{scope_path}/{index}.else")
+    }
+
+    fn while_body_scope_path(scope_path: &str, index: usize) -> String {
+        format!("{scope_path}/{index}.body")
+    }
+
+    fn declaration_key(scope_path: &str, name: &str) -> String {
+        format!("{scope_path}{LOCAL_SEPARATOR}{name}")
     }
 
     // ------------------------------------------------------------------
@@ -174,32 +234,36 @@ impl CodeGenerator {
         statements: &[Statement],
         main: Option<&Function>,
     ) -> Result<(), String> {
-        // Reserve every variable slot before any string/object allocation.
-        // Variable slots and heap objects share one address space in the VM;
-        // an uninitialized slot could otherwise be handed out to `NEW`.
+        // Reserve every variable and scratch slot before any string/object
+        // allocation. Variable slots and heap objects share one address space
+        // in the VM; an uninitialized slot could otherwise be handed out to
+        // `NEW`.
         self.reserve_symbol_slots()?;
 
+        self.push_global_scope(true)?;
+        self.initialize_global_strings()?;
         for variable in globals {
-            self.emit_variable(variable)?;
+            self.emit_global_variable(variable)?;
         }
-        for statement in statements {
-            self.emit_statement(statement)?;
-        }
+        self.emit_scope_statements(statements, &Self::global_scope_path())?;
+
         if let Some(main) = main {
-            // `main`'s parameters and locals live in a function-local symbol
-            // namespace while the preceding top-level statements use globals.
-            self.function = Some(main.name.clone());
+            self.push_function_scope(main)?;
             // The entry module has no caller that could have pushed arguments,
             // so give the `main` parameters their zero values.
             for (typ, name) in &main.params {
-                let slot = self.resolve_slot(name)?;
+                let (slot, _) = self
+                    .resolve_binding(name)
+                    .ok_or_else(|| format!("undefined parameter `{name}`"))?;
                 self.push_default(typ)?;
                 self.store(slot)?;
             }
-            for statement in &main.body {
-                self.emit_statement(statement)?;
-            }
+            let scope = Self::function_scope_path(&main.name);
+            self.emit_scope_statements(&main.body, &scope)?;
+            self.release_current_scope()?;
         }
+
+        self.release_current_scope()?;
         self.emit(Instruction::EXIT());
         Ok(())
     }
@@ -209,13 +273,21 @@ impl CodeGenerator {
     /// The caller pushes arguments from left to right; the VM stack therefore
     /// has the last argument on top. Store the parameters in reverse order.
     pub fn generate_function(&mut self, function: &Function) -> Result<(), String> {
+        self.push_global_scope(false)?;
+        self.push_function_scope(function)?;
+
         for (_, name) in function.params.iter().rev() {
-            let slot = self.resolve_slot(name)?;
+            let (slot, _) = self
+                .resolve_binding(name)
+                .ok_or_else(|| format!("undefined parameter `{name}`"))?;
             self.store(slot)?;
         }
-        for statement in &function.body {
-            self.emit_statement(statement)?;
-        }
+
+        let scope = Self::function_scope_path(&function.name);
+        self.emit_scope_statements(&function.body, &scope)?;
+
+        self.release_current_scope()?;
+        self.release_current_scope()?;
         self.emit(Instruction::EXIT());
         Ok(())
     }
@@ -247,18 +319,139 @@ impl CodeGenerator {
     }
 
     // ------------------------------------------------------------------
+    // Lexical scopes
+    // ------------------------------------------------------------------
+
+    fn push_scope(&mut self) {
+        self.scopes.push(ScopeFrame {
+            bindings: HashMap::new(),
+            release_slots: Vec::new(),
+        });
+    }
+
+    fn push_global_scope(&mut self, release: bool) -> Result<(), String> {
+        let path = Self::global_scope_path();
+        let prefix = format!("{path}{LOCAL_SEPARATOR}");
+        let mut entries = Vec::new();
+
+        for (key, slot) in &self.symbols.slots {
+            if let Some(name) = key.strip_prefix(&prefix) {
+                if let Some(typ) = self.symbols.types.get(key) {
+                    entries.push((*slot, name.to_string(), typ.clone()));
+                }
+            }
+        }
+        entries.sort_by_key(|(slot, _, _)| *slot);
+
+        self.push_scope();
+        for (slot, name, typ) in entries {
+            let frame = self
+                .scopes
+                .last_mut()
+                .ok_or_else(|| "scope stack underflow".to_string())?;
+            frame.bindings.insert(name, (slot, typ.clone()));
+            if release && typ == Type::STRING {
+                frame.release_slots.push(slot);
+            }
+        }
+        Ok(())
+    }
+
+    fn push_function_scope(&mut self, function: &Function) -> Result<(), String> {
+        let scope = Self::function_scope_path(&function.name);
+        self.push_scope();
+        for (typ, name) in &function.params {
+            let (slot, _) = self.lookup_declaration(&scope, name)?;
+            self.bind_current(name, slot, typ.clone())?;
+        }
+        Ok(())
+    }
+
+    fn bind_current(&mut self, name: &str, slot: usize, typ: Type) -> Result<(), String> {
+        let frame = self
+            .scopes
+            .last_mut()
+            .ok_or_else(|| "scope stack underflow".to_string())?;
+        if frame.bindings.contains_key(name) {
+            return Err(format!("duplicate variable `{name}` in the current scope"));
+        }
+        frame.bindings.insert(name.to_string(), (slot, typ.clone()));
+        if typ == Type::STRING {
+            frame.release_slots.push(slot);
+        }
+        Ok(())
+    }
+
+    fn resolve_binding(&self, name: &str) -> Option<(usize, Type)> {
+        for frame in self.scopes.iter().rev() {
+            if let Some(binding) = frame.bindings.get(name) {
+                return Some(binding.clone());
+            }
+        }
+        None
+    }
+
+    fn resolve_type(&self, name: &str) -> Option<Type> {
+        self.resolve_binding(name).map(|(_, typ)| typ)
+    }
+
+    fn lookup_declaration(&self, scope_path: &str, name: &str) -> Result<(usize, Type), String> {
+        let key = Self::declaration_key(scope_path, name);
+        let slot = self
+            .symbols
+            .slots
+            .get(&key)
+            .copied()
+            .ok_or_else(|| format!("unknown declaration `{key}`"))?;
+        let typ = self
+            .symbols
+            .types
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| format!("missing type for declaration `{key}`"))?;
+        Ok((slot, typ))
+    }
+
+    fn release_current_scope(&mut self) -> Result<(), String> {
+        let frame = self
+            .scopes
+            .pop()
+            .ok_or_else(|| "scope stack underflow".to_string())?;
+        for slot in frame.release_slots.into_iter().rev() {
+            self.release_slot_value(slot)?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
     // Statements
     // ------------------------------------------------------------------
 
-    fn emit_statement(&mut self, statement: &Statement) -> Result<(), String> {
+    fn emit_scope_statements(
+        &mut self,
+        statements: &[Statement],
+        scope_path: &str,
+    ) -> Result<(), String> {
+        for (index, statement) in statements.iter().enumerate() {
+            self.emit_statement(statement, scope_path, index)?;
+        }
+        Ok(())
+    }
+
+    fn emit_statement(
+        &mut self,
+        statement: &Statement,
+        scope_path: &str,
+        index: usize,
+    ) -> Result<(), String> {
         match statement {
-            Statement::VariableDefinitions(variable) => self.emit_variable(variable),
+            Statement::VariableDefinitions(variable) => self.emit_variable(variable, scope_path),
             Statement::Expression(expression) => self.emit_expression_statement(expression),
             Statement::Block(block) => {
-                for statement in block {
-                    self.emit_statement(statement)?;
-                }
-                Ok(())
+                let child_scope = Self::block_scope_path(scope_path, index);
+                self.push_scope();
+                self.emit_scope_statements(block, &child_scope)?;
+                self.release_current_scope()
             }
             Statement::If(condition, then_block, else_block) => {
                 let else_label = self.new_label("if_else");
@@ -266,15 +459,19 @@ impl CodeGenerator {
 
                 self.emit_bool_value(condition)?;
                 self.jump_if_zero(&else_label);
-                for statement in then_block {
-                    self.emit_statement(statement)?;
-                }
+
+                let then_scope = Self::if_then_scope_path(scope_path, index);
+                self.push_scope();
+                self.emit_scope_statements(then_block, &then_scope)?;
+                self.release_current_scope()?;
                 self.jump(&end_label);
+
                 self.place_label(&else_label);
                 if let Some(else_block) = else_block {
-                    for statement in else_block {
-                        self.emit_statement(statement)?;
-                    }
+                    let else_scope = Self::if_else_scope_path(scope_path, index);
+                    self.push_scope();
+                    self.emit_scope_statements(else_block, &else_scope)?;
+                    self.release_current_scope()?;
                 }
                 self.place_label(&end_label);
                 Ok(())
@@ -286,9 +483,11 @@ impl CodeGenerator {
                 self.place_label(&start_label);
                 self.emit_bool_value(condition)?;
                 self.jump_if_zero(&end_label);
-                for statement in body {
-                    self.emit_statement(statement)?;
-                }
+
+                let body_scope = Self::while_body_scope_path(scope_path, index);
+                self.push_scope();
+                self.emit_scope_statements(body, &body_scope)?;
+                self.release_current_scope()?;
                 self.jump(&start_label);
                 self.place_label(&end_label);
                 Ok(())
@@ -296,32 +495,121 @@ impl CodeGenerator {
         }
     }
 
-    fn emit_variable(&mut self, variable: &Variable) -> Result<(), String> {
-        let slot = self.resolve_slot(&variable.name)?;
+    fn emit_variable(&mut self, variable: &Variable, scope_path: &str) -> Result<(), String> {
+        if self
+            .scopes
+            .last()
+            .is_some_and(|frame| frame.bindings.contains_key(&variable.name))
+        {
+            return Err(format!(
+                "duplicate variable `{}` in the current scope",
+                variable.name
+            ));
+        }
+
+        let (slot, typ) = self.lookup_declaration(scope_path, &variable.name)?;
+        if let Some(initializer) = &variable.init {
+            let init_type = self.expr_type(initializer);
+            self.check_value_type(&typ, init_type, "variable declaration")?;
+        }
+
+        self.emit_variable_initializer(variable, slot, &typ)?;
+        self.bind_current(&variable.name, slot, typ)
+    }
+
+    fn emit_global_variable(&mut self, variable: &Variable) -> Result<(), String> {
+        let scope = Self::global_scope_path();
+        let (slot, typ) = self.lookup_declaration(&scope, &variable.name)?;
+        if let Some(initializer) = &variable.init {
+            let init_type = self.expr_type(initializer);
+            self.check_value_type(&typ, init_type, "global variable declaration")?;
+        }
+
         match &variable.init {
-            Some(expression) => self.emit_expr(expression)?,
-            None => self.push_default(&variable.typ)?,
+            Some(initializer) => self.emit_expr(initializer)?,
+            None => self.push_default(&typ)?,
+        }
+        if typ == Type::STRING {
+            self.release_slot_value(slot)?;
         }
         self.store(slot)
     }
 
+    fn emit_variable_initializer(
+        &mut self,
+        variable: &Variable,
+        slot: usize,
+        typ: &Type,
+    ) -> Result<(), String> {
+        match &variable.init {
+            Some(initializer) => self.emit_expr(initializer)?,
+            None => self.push_default(typ)?,
+        }
+        self.store(slot)
+    }
+
+    fn initialize_global_strings(&mut self) -> Result<(), String> {
+        let prefix = format!("{}::", Self::global_scope_path());
+        let mut slots = self
+            .symbols
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                if key.starts_with(&prefix) && self.symbols.types.get(key) == Some(&Type::STRING) {
+                    Some(*slot)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        slots.sort_unstable();
+        for slot in slots {
+            self.push_default(&Type::STRING)?;
+            self.store(slot)?;
+        }
+        Ok(())
+    }
+
     fn emit_expression_statement(&mut self, expression: &Expression) -> Result<(), String> {
         match expression {
-            Expression::Assign(lhs, rhs) => {
-                let name = match lhs.as_ref() {
-                    Expression::Identifier(name) => name,
-                    _ => return Err("assignment target must be an identifier".to_string()),
-                };
-                let slot = self.resolve_slot(name)?;
-                self.emit_expr(rhs)?;
-                self.store(slot)
-            }
+            Expression::Assign(lhs, rhs) => self.emit_assignment_statement(lhs, rhs),
             Expression::FunctionCalling(name, args) => self.emit_call(name, args),
             expression => {
+                let typ = self.expr_type(expression);
                 self.emit_expr(expression)?;
-                self.emit(Instruction::REMOVE());
-                Ok(())
+                if typ == Some(Type::STRING) {
+                    self.emit_release()
+                } else {
+                    self.emit(Instruction::REMOVE());
+                    Ok(())
+                }
             }
+        }
+    }
+
+    fn emit_assignment_statement(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+    ) -> Result<(), String> {
+        let name = Self::assignment_target_name(lhs)?;
+        let (slot, typ) = self
+            .resolve_binding(name)
+            .ok_or_else(|| format!("undefined variable `{name}`"))?;
+        let rhs_type = self.expr_type(rhs);
+        self.check_value_type(&typ, rhs_type, "assignment")?;
+
+        self.emit_expr(rhs)?;
+        if typ == Type::STRING {
+            self.release_slot_value(slot)?;
+        }
+        self.store(slot)
+    }
+
+    fn assignment_target_name(lhs: &Expression) -> Result<&str, String> {
+        match lhs {
+            Expression::Identifier(name) => Ok(name),
+            _ => Err("assignment target must be an identifier".to_string()),
         }
     }
 
@@ -340,8 +628,14 @@ impl CodeGenerator {
             }
             Expression::String(value) => self.emit_string_literal(value),
             Expression::Identifier(name) => {
-                let slot = self.resolve_slot(name)?;
-                self.load(slot)
+                let (slot, typ) = self
+                    .resolve_binding(name)
+                    .ok_or_else(|| format!("undefined variable `{name}`"))?;
+                self.load(slot)?;
+                if typ == Type::STRING {
+                    self.emit_retain()?;
+                }
+                Ok(())
             }
             Expression::Expression(inner) => self.emit_expr(inner),
             Expression::BinaryOperation(operator, left, right) => match operator {
@@ -364,8 +658,6 @@ impl CodeGenerator {
                     self.emit(Instruction::MULTIPLE());
                     Ok(())
                 }
-                // The VM's MINUS/DIVIDE compute `top - below` / `top / below`.
-                // Push the right operand first so left stays on top.
                 BinaryOperator::Sub => {
                     self.reject_string_operands(left, right, "operator `-`")?;
                     self.emit_expr(right)?;
@@ -402,16 +694,7 @@ impl CodeGenerator {
                 }
                 UnaryOperator::Not => self.emit_bool_value(expression),
             },
-            Expression::Assign(lhs, rhs) => {
-                let name = match lhs.as_ref() {
-                    Expression::Identifier(name) => name,
-                    _ => return Err("assignment target must be an identifier".to_string()),
-                };
-                let slot = self.resolve_slot(name)?;
-                self.emit_expr(rhs)?;
-                self.emit(Instruction::COPY());
-                self.store(slot)
-            }
+            Expression::Assign(lhs, rhs) => self.emit_assignment_expression(lhs, rhs),
             Expression::FunctionCalling(name, args) => {
                 self.emit_call(name, args)?;
                 // cnone has no return values, but an expression must leave
@@ -421,6 +704,30 @@ impl CodeGenerator {
             Expression::MethodCalling(receiver, method, arguments) => {
                 self.emit_method_call(receiver, method, arguments)
             }
+        }
+    }
+
+    fn emit_assignment_expression(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+    ) -> Result<(), String> {
+        let name = Self::assignment_target_name(lhs)?;
+        let (slot, typ) = self
+            .resolve_binding(name)
+            .ok_or_else(|| format!("undefined variable `{name}`"))?;
+        let rhs_type = self.expr_type(rhs);
+        self.check_value_type(&typ, rhs_type, "assignment")?;
+
+        self.emit_expr(rhs)?;
+        if typ == Type::STRING {
+            self.release_slot_value(slot)?;
+            self.store(slot)?;
+            self.load(slot)?;
+            self.emit_retain()
+        } else {
+            self.emit(Instruction::COPY());
+            self.store(slot)
         }
     }
 
@@ -469,9 +776,6 @@ impl CodeGenerator {
                         if self.is_string_expr(left) || self.is_string_expr(right) {
                             return Err("string comparison is not supported".to_string());
                         }
-                        // `CMP` yields -1/0/1 for top ? below. Pushing the
-                        // right operand first makes the result describe
-                        // `left ? right`.
                         self.emit_expr(right)?;
                         self.emit_expr(left)?;
                         self.emit(Instruction::CMP());
@@ -479,8 +783,6 @@ impl CodeGenerator {
                         Ok(())
                     }
                     _ => {
-                        // Add/Sub/Mul/Div/Mod, which are valid expressions but
-                        // not booleans; normalize their truthiness.
                         self.emit_expr(expression)?;
                         self.normalize_truthiness()
                     }
@@ -499,8 +801,14 @@ impl CodeGenerator {
                 Ok(())
             }
             expression => {
-                self.emit_expr(expression)?;
-                self.normalize_truthiness()
+                if self.is_string_expr(expression) {
+                    self.emit_expr(expression)?;
+                    self.emit_release()?;
+                    self.push_int(1)
+                } else {
+                    self.emit_expr(expression)?;
+                    self.normalize_truthiness()
+                }
             }
         }
     }
@@ -541,7 +849,6 @@ impl CodeGenerator {
         let end_label = self.new_label("bool_end");
 
         if true_if_zero {
-            // Non-zero falls through to the false value.
             let false_label = self.new_label("bool_false");
             self.jump_if_true(&false_label);
             self.push_int(1)?;
@@ -573,16 +880,73 @@ impl CodeGenerator {
     }
 
     fn emit_call(&mut self, name: &str, arguments: &Option<Vec<Expression>>) -> Result<(), String> {
+        let is_print = name == "print";
+        if is_print {
+            let argument_count = arguments.as_ref().map_or(0, Vec::len);
+            if argument_count != 1 {
+                return Err(format!(
+                    "`print` expects exactly one argument, found {argument_count}"
+                ));
+            }
+        }
+        if !is_print {
+            if let Some(params) = self.symbols.functions.get(name).cloned() {
+                return self.emit_user_call(name, &params, arguments);
+            }
+        }
+
+        // VM builtin: the VM consumes argument pointers without releasing
+        // them, so keep one reference per string argument and release it
+        // after the call.
+        let mut saved = Vec::new();
         if let Some(arguments) = arguments {
             for argument in arguments {
+                let is_string = self.is_string_expr(argument);
                 self.emit_expr(argument)?;
+                if is_string {
+                    let scratch = self.allocate_scratch()?;
+                    self.emit(Instruction::COPY());
+                    self.store(scratch)?;
+                    saved.push(scratch);
+                }
             }
         }
         let index = self.pool.push(Constant::from_str(name));
         self.emit(Instruction::CALL(index));
-        if name == "print" {
+        for scratch in saved {
+            self.load(scratch)?;
+            self.emit_release()?;
+            self.free_scratch(scratch);
+        }
+        if is_print {
             self.emit_newline()?;
         }
+        Ok(())
+    }
+
+    fn emit_user_call(
+        &mut self,
+        name: &str,
+        params: &[Type],
+        arguments: &Option<Vec<Expression>>,
+    ) -> Result<(), String> {
+        let arguments = arguments.as_deref().unwrap_or(&[]);
+        if arguments.len() != params.len() {
+            return Err(format!(
+                "function `{name}` expects {} argument(s), found {}",
+                params.len(),
+                arguments.len()
+            ));
+        }
+        for (argument, param) in arguments.iter().zip(params.iter()) {
+            let arg_type = self.expr_type(argument);
+            self.check_value_type(param, arg_type, "function argument")?;
+        }
+        for argument in arguments {
+            self.emit_expr(argument)?;
+        }
+        let index = self.pool.push(Constant::from_str(name));
+        self.emit(Instruction::CALL(index));
         Ok(())
     }
 
@@ -593,36 +957,6 @@ impl CodeGenerator {
     fn emit_newline(&mut self) -> Result<(), String> {
         self.push_int(10)?;
         let index = self.pool.push(Constant::from_str("printch"));
-        self.emit(Instruction::CALL(index));
-        Ok(())
-    }
-
-    /// A cnone string literal is a `string` heap object. `NEW` pushes its
-    /// pointer onto the stack. Passing the content as a single type argument
-    /// preserves spaces and other characters exactly.
-    fn emit_string_literal(&mut self, content: &str) -> Result<(), String> {
-        let type_index = self.pool.push(Constant::from_str("string"));
-        let args_index = self
-            .pool
-            .push(Constant::from_vec_strings(vec![Rc::<str>::from(content)]));
-        self.emit(Instruction::NEW(type_index, args_index));
-        Ok(())
-    }
-
-    /// Emit `receiver.concat(argument)` for two strings.
-    ///
-    /// The VM's `std/string/concat` appends the string below the top pointer
-    /// into the string on top, then consumes both. Keep an extra copy of the
-    /// receiver pointer below the operands: after `receiver`, `copy`,
-    /// `argument`, `swap` the stack is `[receiver, argument, receiver]`; the
-    /// call consumes the top two and leaves the concatenated receiver pointer
-    /// behind.
-    fn emit_string_concat(&mut self, left: &Expression, right: &Expression) -> Result<(), String> {
-        self.emit_expr(left)?;
-        self.emit(Instruction::COPY());
-        self.emit_expr(right)?;
-        self.emit(Instruction::SWAP());
-        let index = self.pool.push(Constant::from_str("std/string/concat"));
         self.emit(Instruction::CALL(index));
         Ok(())
     }
@@ -645,10 +979,113 @@ impl CodeGenerator {
                 if !self.is_string_expr(&arguments[0]) {
                     return Err("`concat` expects a string argument".to_string());
                 }
-                self.emit_string_concat(receiver, &arguments[0])
+
+                self.emit_expr(receiver)?;
+                let scratch = self.allocate_scratch()?;
+                self.emit(Instruction::COPY());
+                self.store(scratch)?;
+
+                self.emit_expr(&arguments[0])?;
+                self.emit(Instruction::COPY());
+                self.load(scratch)?;
+
+                let index = self.pool.push(Constant::from_str("std/string/concat"));
+                self.emit(Instruction::CALL(index));
+                // concat consumes the argument pointer; drop its reference.
+                self.emit_release()?;
+                self.free_scratch(scratch);
+                Ok(())
             }
             _ => Err(format!("unknown method `{method}`")),
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Strings and reference counting
+    // ------------------------------------------------------------------
+
+    /// A cnone string literal is a `string` heap object. `NEW` pushes its
+    /// pointer onto the stack. The following VM heap slot is reserved as the
+    /// object's reference count (initialized to 1).
+    fn emit_string_literal(&mut self, content: &str) -> Result<(), String> {
+        let type_index = self.pool.push(Constant::from_str("string"));
+        let args_index = self
+            .pool
+            .push(Constant::from_vec_strings(vec![Rc::<str>::from(content)]));
+        self.emit(Instruction::NEW(type_index, args_index));
+
+        // [pointer] -> [pointer, pointer + 1, 1] -> [pointer]
+        self.emit(Instruction::COPY());
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.push_int(1)?;
+        self.emit(Instruction::STOREI());
+        Ok(())
+    }
+
+    /// Increment the string reference count at `[pointer + 1]` while leaving
+    /// the pointer on the stack.
+    fn emit_retain(&mut self) -> Result<(), String> {
+        let scratch = self.allocate_scratch()?;
+        self.emit(Instruction::COPY());
+        self.store(scratch)?;
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.emit(Instruction::LOADI());
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.load(scratch)?;
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.emit(Instruction::SWAP());
+        self.emit(Instruction::STOREI());
+        self.load(scratch)?;
+        self.free_scratch(scratch);
+        Ok(())
+    }
+
+    /// Decrement the reference count for the pointer on top of the stack. If
+    /// it reaches zero, release both the object slot and its refcount slot.
+    fn emit_release(&mut self) -> Result<(), String> {
+        let scratch = self.allocate_scratch()?;
+        self.emit(Instruction::COPY());
+        self.store(scratch)?;
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.emit(Instruction::LOADI());
+        self.push_int(1)?;
+        self.emit(Instruction::SWAP());
+        self.emit(Instruction::MINUS());
+        self.load(scratch)?;
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.emit(Instruction::SWAP());
+        self.emit(Instruction::STOREI());
+
+        self.load(scratch)?;
+        self.push_int(1)?;
+        self.emit(Instruction::ADD());
+        self.emit(Instruction::LOADI());
+
+        let end_label = self.new_label("release_end");
+        self.jump_if_true(&end_label);
+
+        // Reference count is zero: free only the object slot. The paired
+        // refcount slot stays permanently occupied: freeing it would leave a
+        // `Freed` entry that our next `STORE` at `pointer + 1` cannot use.
+        self.load(scratch)?;
+        self.emit(Instruction::FREEI());
+
+        self.place_label(&end_label);
+        self.free_scratch(scratch);
+        Ok(())
+    }
+
+    fn release_slot_value(&mut self, slot: usize) -> Result<(), String> {
+        self.load(slot)?;
+        self.emit_release()?;
+        self.push_int(0)?;
+        self.store(slot)
     }
 
     fn is_string_expr(&self, expression: &Expression) -> bool {
@@ -737,24 +1174,31 @@ impl CodeGenerator {
         }
     }
 
-    fn resolve_type(&self, name: &str) -> Option<Type> {
-        if let Some(function) = &self.function {
-            let key = Self::local_key(function, name);
-            if let Some(typ) = self.symbols.types.get(&key) {
-                return Some(typ.clone());
+    fn check_value_type(
+        &self,
+        expected: &Type,
+        found: Option<Type>,
+        context: &str,
+    ) -> Result<(), String> {
+        if *expected == Type::STRING {
+            if found != Some(Type::STRING) {
+                return Err(format!("{context}: expected string, found {found:?}"));
             }
+        } else if found == Some(Type::STRING) {
+            return Err(format!("{context}: cannot assign string to {expected:?}"));
         }
-        self.symbols.types.get(&Self::global_key(name)).cloned()
+        Ok(())
     }
 
     // ------------------------------------------------------------------
     // Small helpers
     // ------------------------------------------------------------------
 
-    /// Write a dummy value into every variable slot so the VM's heap
+    /// Write a dummy value into every variable/scratch slot so the VM's heap
     /// allocator (used by `NEW`) will not hand those indices out to objects.
     fn reserve_symbol_slots(&mut self) -> Result<(), String> {
         let mut slots = self.symbols.slots.values().copied().collect::<Vec<_>>();
+        slots.extend(self.scratch_base..self.scratch_base + SCRATCH_SLOTS);
         slots.sort_unstable();
         slots.dedup();
         for slot in slots {
@@ -762,20 +1206,6 @@ impl CodeGenerator {
             self.store(slot)?;
         }
         Ok(())
-    }
-
-    fn resolve_slot(&self, name: &str) -> Result<usize, String> {
-        if let Some(function) = &self.function {
-            let key = Self::local_key(function, name);
-            if let Some(slot) = self.symbols.slots.get(&key) {
-                return Ok(*slot);
-            }
-        }
-        self.symbols
-            .slots
-            .get(&Self::global_key(name))
-            .copied()
-            .ok_or_else(|| format!("undefined variable `{name}`"))
     }
 
     fn push_default(&mut self, typ: &Type) -> Result<(), String> {
@@ -815,6 +1245,16 @@ impl CodeGenerator {
         let slot = i32::try_from(slot)
             .map_err(|_| format!("heap slot {slot} does not fit into the VM's i32"))?;
         Ok(self.pool.push(Constant::Value(Value::Integer(slot))))
+    }
+
+    fn allocate_scratch(&mut self) -> Result<usize, String> {
+        self.available_scratch.pop().ok_or_else(|| {
+            "too many simultaneously live string temporaries (scratch pool exhausted)".to_string()
+        })
+    }
+
+    fn free_scratch(&mut self, slot: usize) {
+        self.available_scratch.push(slot);
     }
 
     fn emit(&mut self, instruction: Instruction) {

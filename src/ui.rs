@@ -28,8 +28,11 @@ impl Args {
             .ok_or_else(|| io::Error::other("an input file is required"))?;
 
         let source = fs::read_to_string(input)?;
-        let mut preprocessor = Preprocessor::new(&source);
-        let tokens = tokenize(preprocessor.preprocess())
+        let mut preprocessor = Preprocessor::with_path(&source, input);
+        let preprocessed = preprocessor
+            .preprocess()
+            .map_err(|error| io::Error::other(format!("preprocessor error: {error}")))?;
+        let tokens = tokenize(preprocessed)
             .map_err(|errors| io::Error::other(format!("lexer error(s): {errors:?}")))?;
 
         let program = parse(tokens);

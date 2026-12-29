@@ -14,7 +14,7 @@ VM's instruction set and binary IR encoder through the `vm_core` and
 .cnone source
      │
      ▼
-Preprocessor        remove comments, expand macros
+Preprocessor        remove comments, process @import
      │
      ▼
 Lexer               Token + source span
@@ -43,7 +43,7 @@ backend::compile
 | --- | --- |
 | [`src/main.rs`](../../src/main.rs) | Process entry point; forwards the CLI result to an exit code. |
 | [`src/ui.rs`](../../src/ui.rs) | `clap` arguments and the complete compile pipeline. |
-| [`src/preprocessor.rs`](../../src/preprocessor.rs) | Comment removal and macro preprocessing. |
+| [`src/preprocessor.rs`](../../src/preprocessor.rs) | Comment removal and `@import` preprocessing. |
 | [`src/lexer.rs`](../../src/lexer.rs) | `logos` tokenizer; produces `(Token, Span)` pairs. |
 | [`src/parser.rs`](../../src/parser.rs) | Parser module entry point; re-exports the AST modules. |
 | [`src/parser/program.rs`](../../src/parser/program.rs) | Recursive-descent parser and the top-level `Program` AST. |
@@ -62,10 +62,20 @@ backend::compile
 ### Preprocessor
 
 `Preprocessor::preprocess` is the first stage. It strips `//` and `/* ... */`
-comments and handles the macro syntax implemented in
-[`preprocessor.rs`](../../src/preprocessor.rs). Comment markers inside string
-or character literals are treated as data, and macro expansion skips quoted
-text. The parser therefore sees a comment-free source string.
+comments, preserving comment markers inside string or character literals, and
+processes `@import` directives. `@import` is the only supported directive: a
+`#`-prefixed or other `@` directive is an error.
+
+- `@import <path>` recursively preprocesses and inlines the named file. A
+  relative path is resolved against the importing file's directory first and
+  then the current working directory; `<...>` and quoted forms are accepted.
+- `@import stdlib` is accepted as the built-in standard library target. The VM
+  provides its standard library natively, so cnone currently has no separate
+  stdlib source to inline.
+- Re-importing the same canonical file is ignored, which also prevents import
+  cycles.
+
+The parser therefore sees a comment-free, import-expanded source string.
 
 ### Lexer
 
@@ -145,43 +155,53 @@ The VM uses a stack and a shared heap. cnone variables are mapped to heap
 slots by `CodeGenerator::collect_symbols`. The resulting `SymbolTable` holds
 both the slot assignment and each variable's cnone type:
 
-- Globals use their bare name as the key.
-- Function parameters and locals use `<function>::<name>`.
+- Every lexical scope has a path: `g` for the global scope, `f/<function>` for
+  a function body, and nested paths such as `f/main/0`, `f/main/2.then`, or
+  `f/main/3.body` for blocks and branches.
+- A declaration's key is `<scope-path>::<name>`.
 - Slot indexes are allocated once, before any module is generated, so all
-  modules use the same numeric slot for the same variable.
+  modules use the same numeric slot for the same declaration.
 
 This pre-pass is needed because function modules are written as separate IR
 files and cannot refer to each other's compile-time symbol tables. The recorded
 types enable best-effort type inference in the generator for validating string
-method calls and choosing string operations.
+method calls and choosing string operations; the `SymbolTable` also records
+user-defined function parameter types for call checking.
 
-Local names are qualified by function name, so locals in different functions do
-not collide. Blocks do not introduce a new scope; a name declared in a nested
-block shares the function-level slot for that name. All function calls share
-the VM heap, so recursion and re-entrant calls need additional conventions
-(see Limitations).
+Code generation mirrors the same scope paths with a stack of `ScopeFrame`s.
+Local bindings are added when their declaration is generated, so a local
+variable becomes visible at its declaration and inner declarations can shadow
+outer ones. Globals are preloaded into the global frame because they are
+predeclared and preinitialized before top-level code runs. Blocks, `if`/`else`
+branches, and `while` bodies each introduce a lexical scope. Each frame records
+the string-valued declarations that must be released when the scope ends. All function calls still share the VM heap, so recursion and
+re-entrant calls need additional conventions (see Limitations).
 
 ### Entry module
 
-`backend::compile` creates one `CodeGenerator` with no function context for the
-entry module. `generate_entry` emits, in order:
+`backend::compile` creates one `CodeGenerator` for the entry module.
+`generate_entry` emits, in order:
 
-1. Reservation of every variable heap slot (a dummy write to each slot).
-2. Initialization of global variables.
-3. Top-level statements.
-4. Zero initialization of `main`'s parameters.
-5. The body of `main`.
-6. `EXIT`.
+1. Reservation of every variable slot and scratch slot (a dummy write to each).
+2. Pre-initialization of global string slots to empty strings.
+3. Initialization of global variables.
+4. Top-level statements.
+5. Zero initialization of `main`'s parameters.
+6. The body of `main`, then release of the `main` scope.
+7. Release of the global scope, then `EXIT`.
 
 Slot reservation is required because the VM stores both variables and heap
 objects in the same index space. Without it, a `NEW` instruction for a string
 literal could allocate an index that cnone later uses as a variable slot.
-Reserving all slots in the entry module makes the VM's allocator start after
-them, so function modules can rely on the same slots later.
+Reserving all variable and scratch slots in the entry module makes the VM's
+allocator start after them, so function modules can rely on the same slots
+later.
 
 `main` has no caller that could push arguments, so its parameters are given
-their type's zero value. Global initialization lives only in the entry module;
-library function modules assume the entry module has already run.
+their type's zero value. Global string slots are pre-initialized so a global
+reference during another global's initializer still sees a valid empty string.
+Global initialization lives only in the entry module; library function modules
+assume the entry module has already run.
 
 ### Function modules
 
@@ -192,8 +212,10 @@ module begins with a parameter prologue:
 - the VM stack therefore has the last argument on top;
 - the callee stores parameters from last to first into their heap slots.
 
-The module then contains the function body and ends with `EXIT`. The module is
-written as `lib/<function-name>.ir` next to the entry IR file.
+The prologue takes ownership of each string argument reference. The module then
+contains the function body, releases all string variables in the function body
+scope (including parameters), and ends with `EXIT`. The module is written as
+`lib/<function-name>.ir` next to the entry IR file.
 
 When the VM executes `CALL <name>` it resolves the name through its builtin
 registry first and then through `lib/<name>.ir` / `lib/<name>.vmasm`. cnone
@@ -224,7 +246,8 @@ statement-level operations.
 The two source type names `string` and `String` are aliases for the same cnone
 string type. A string literal lowers to `NEW string <literal>`, which allocates
 a VM string object and pushes its pointer. String variables therefore hold heap
-pointers, not inline values.
+pointers, not inline values. The heap slot immediately after each object stores
+the object's reference count.
 
 String concatenation uses the method-call syntax `s.concat(x)`. The parser
 recognizes `.<method>(...)` after any primary expression, and the generator
@@ -235,30 +258,54 @@ method calls, and literals. The method emits:
 ```text
 receiver
 copy
+store scratch
 argument
-swap
+copy
+load scratch
 call std/string/concat
+release
 ```
 
 The VM concat builtin treats the top pointer as the destination, appends the
-string below it, and consumes both pointers. The extra `copy` leaves the
-destination pointer below the pair, so the stack contains the concatenated
-result afterwards. Because concat mutates the destination object rather than
-allocating a new string, `s.concat(x)` changes the object referenced by `s`;
-variables sharing that pointer observe the change. String equality and ordering
+string below it, and consumes both pointers. The `copy`/scratch sequence keeps
+one receiver reference as the result; after the call the argument reference is
+released. Because concat mutates the destination object rather than allocating
+a new string, `s.concat(x)` changes the object referenced by `s`; variables
+sharing that pointer observe the change. String equality and ordering
 comparisons are not implemented by the target VM and are rejected by the
 generator. The binary `+` operator remains numeric-only.
 
 ### String memory
 
-String literals allocate VM heap objects with `NEW`, and every string allocation
-in `s.concat` reuses the receiver object. The VM provides manual `FREE` /
-`FREEI` instructions but no garbage collector or reference counting, and the
-compiler currently emits no frees. Automatically freeing a string when a
-variable is overwritten would be unsafe because pointers are copied freely
-between variables, function parameters, and temporaries; the compiler would
-need either reference counting/GC in the VM or an ownership analysis that
-restricts aliasing.
+Strings are reference counted rather than garbage collected. The compiler
+maintains the counts emitted in the VM's heap slots:
+
+- A `NEW` string starts with count 1.
+- Reading a string variable for an expression emits a retain and therefore
+  produces an owned stack reference.
+- Assignments, global initialization, declarations, and function parameter
+  prologues transfer ownership into slots.
+- Scope exit releases every string variable declared in that scope. `if`/`else`
+  branches and `while` bodies are scopes; `while` bodies release on every
+  iteration. Function parameters are part of the function body scope, and
+  globals are released at the end of the entry module.
+- Builtin calls release the string arguments they consume; user-function
+  arguments transfer ownership to the callee.
+- `release` decrements the count and frees the string object when it reaches
+  zero. It does **not** free the adjacent refcount slot: that slot stays
+  reserved for the object slot's reuse, which keeps object/refcount pairing
+  intact across VM free-list reuse.
+
+The generator reserves scratch heap slots in the entry module alongside
+variable slots. Scratch slots hold non-owning pointer helpers and are never
+handed out by `NEW`. If more than the reserved number of string temporaries are
+simultaneously live during compilation, generation fails with an error.
+
+Aliasing remains safe with respect to reclamation: a string shared by several
+variables or parameters survives until the last reference is released. The
+remaining memory limitations are that reference counting only covers strings
+created by cnone, and recursion still reuses the same variable slots (see
+Limitations).
 
 ### Control flow and labels
 
@@ -387,13 +434,16 @@ another compatible runner.
   value.
 - The VM has no modulo instruction; `%` is not supported.
 - Variables are shared heap slots, so recursion and re-entrant calls overwrite
-  the same slots.
-- String memory is not reclaimed automatically: there is no GC/reference
-  counting, and pointer aliasing makes simple variable-scope frees unsafe.
+  the same slots and can also break reference-count cleanup.
+- Reference counting covers strings created by cnone; string objects created
+  by arbitrary VM builtins are not managed by the compiler.
 - String `concat` mutates the receiver object because the VM's
   `std/string/concat` does not allocate a fresh result string. String
   comparison/ordering is not supported.
 - Type checking is partial: variable types are collected and used to validate
-  string methods, but other type combinations are not fully validated.
+  string methods, calls, and assignments, but other type combinations are not
+  fully validated.
+- The compiler reserves a fixed scratch pool for string temporaries; programs
+  with too many simultaneously live temporaries fail code generation.
 - The project's legacy structure diagram is kept for historical context only;
   the compiler pipeline described above is the current architecture.

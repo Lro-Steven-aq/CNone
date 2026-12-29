@@ -92,7 +92,7 @@ pub fn compile(program: &Program) -> BackendResult<CompiledProgram> {
     let symbols = CodeGenerator::collect_symbols(program);
 
     // 1. The entry module: globals, top-level statements and `main`.
-    let mut entry_generator = CodeGenerator::new(symbols.clone(), None);
+    let mut entry_generator = CodeGenerator::new(symbols.clone());
     entry_generator.generate_entry(&program.globals, &program.statements, program.main())?;
     let entry = finish_module(entry_generator.finish()?)?;
 
@@ -102,7 +102,7 @@ pub fn compile(program: &Program) -> BackendResult<CompiledProgram> {
         if function.name == "main" {
             continue;
         }
-        let mut generator = CodeGenerator::new(symbols.clone(), Some(&function.name));
+        let mut generator = CodeGenerator::new(symbols.clone());
         generator.generate_function(function)?;
         let bytes = finish_module(generator.finish()?)?;
         libraries.push((function.name.clone(), bytes));
@@ -191,5 +191,26 @@ mod tests {
             constant_pool.get(index as u32),
             vm_core::constant_pool::Constant::String(value) if value.as_ref() == "std/string/concat"
         )));
+    }
+
+    #[test]
+    fn releases_string_variables_when_scope_ends() {
+        let compiled = compile_source(
+            r#"
+            function main() Noreturn {
+                {
+                    String s = "x";
+                    print(s);
+                }
+            }
+            "#,
+        );
+        let (instructions, _) = vm_compiler::load(&compiled.entry).expect("invalid IR");
+        assert!(
+            instructions.iter().any(|instruction| matches!(
+                instruction,
+                vm_core::instruction::Instruction::FREEI()
+            ))
+        );
     }
 }

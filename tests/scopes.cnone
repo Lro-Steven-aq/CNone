@@ -1,0 +1,25 @@
+function bump(String name) Noreturn {
+    name.concat("!");
+    print(name);
+}
+
+function main() Noreturn {
+    String outer = "a";
+    {
+        String inner = outer;
+        inner.concat("b");
+        print(inner);
+    }
+    print(outer);
+
+    int i = 0;
+    while (i < 2) {
+        string local = "x";
+        local.concat("y");
+        print(local);
+        i = i + 1;
+    }
+
+    bump(outer);
+    print(outer);
+}
