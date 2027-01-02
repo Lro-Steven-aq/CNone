@@ -1,13 +1,11 @@
 use std::str::FromStr;
 
-trait To {
-    fn to<T: FromStr>(&self) -> Result<T, T::Err>;
-}
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Value {
     string: String,
 }
-impl To for Value {
+impl Value {
+    #[allow(unused)]
     fn to<T: FromStr>(&self) -> Result<T, T::Err> {
         self.string.parse::<T>()
     }
@@ -22,7 +20,7 @@ impl Value {
 #[test]
 fn test_value() {
     // real value stored by tables.
-    let mut v = Value {
+    let v = Value {
         string: "26.087".to_string(),
     };
     println!("{:?}", v.to::<f64>());

@@ -1,8 +1,6 @@
 use logos::Span;
 use thiserror::Error;
 
-use std;
-
 #[derive(Error, Debug, PartialEq, Clone)]
 #[error("Lexer/Parser Error ,message: {message}, at {span:?}.")]
 ///
@@ -12,10 +10,6 @@ pub struct CompilerError {
     span: Span,
 }
 impl CompilerError {
-    fn get_message(&self) -> String {
-        return self.message.clone();
-    }
-
     pub fn new(msg: &'static str, span: Span) -> Self {
         Self {
             message: msg.to_string(),

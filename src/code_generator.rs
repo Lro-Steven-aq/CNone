@@ -1,9 +1,12 @@
-//! Code generation for the VM in `../vm`.
+//! Code generation for the VM in github.com/Lro-Steven-aq/vmasm`.
 //!
 //! The generator turns the cnone AST into the VM's instruction stream. The
 //! instruction set and binary encoder come from the `vm_core` /
 //! `vm_compiler` crates, so this file only has to deal with cnone semantics.
 
+mod module;
+mod symbol_table;
+mod scope_frame;
 use std::{collections::HashMap, rc::Rc};
 
 use vm_core::{
@@ -19,33 +22,18 @@ use crate::parser::stmt::Statement;
 use crate::parser::variables::Variable;
 use crate::types::Type;
 
+pub use module::GeneratedModule;
+pub use symbol_table::SymbolTable;
+pub use scope_frame::ScopeFrame;
+
 const SCRATCH_SLOTS: usize = 64;
 const GLOBAL_SCOPE: &str = "g";
 const FUNCTION_SCOPE_PREFIX: &str = "f/";
 const LOCAL_SEPARATOR: &str = "::";
 
-/// A generated module, before it is turned into binary IR.
-pub struct GeneratedModule {
-    pub instructions: Vec<Instruction>,
-    pub constant_pool: ConstantPool,
-}
 
-/// The shared VM heap-slot assignment and cnone types for every variable.
-#[derive(Clone, Default)]
-pub struct SymbolTable {
-    pub slots: HashMap<String, usize>,
-    pub types: HashMap<String, Type>,
-    /// Parameter types of user-defined functions (used for call checking).
-    pub functions: HashMap<String, Vec<Type>>,
-}
 
-/// One lexical scope while generating code.
-#[derive(Clone)]
-struct ScopeFrame {
-    bindings: HashMap<String, (usize, Type)>,
-    /// String-valued variables that must be released when this scope ends.
-    release_slots: Vec<usize>,
-}
+
 
 /// Generates VM instructions for one module (the entry program or one
 /// function).
@@ -961,6 +949,12 @@ impl CodeGenerator {
         Ok(())
     }
 
+    /// TODO:
+    /// functions or method in stdlib:
+    ///  `<Type>.<method>(<args>)` -> `std/<Type>/<Method>`
+    ///  `<Library>.<Function>` -> `std/<Library>/<Function>`
+    /// others:
+    ///  `<Library>.<Function>` -> `<Library>/<Function>`
     fn emit_method_call(
         &mut self,
         receiver: &Expression,
