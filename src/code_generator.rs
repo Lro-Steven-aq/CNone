@@ -5,8 +5,8 @@
 //! `vm_compiler` crates, so this file only has to deal with cnone semantics.
 
 mod module;
-mod symbol_table;
 mod scope_frame;
+mod symbol_table;
 use std::{collections::HashMap, rc::Rc};
 
 use vm_core::{
@@ -23,17 +23,13 @@ use crate::parser::variables::Variable;
 use crate::types::Type;
 
 pub use module::GeneratedModule;
-pub use symbol_table::SymbolTable;
 pub use scope_frame::ScopeFrame;
+pub use symbol_table::SymbolTable;
 
 const SCRATCH_SLOTS: usize = 64;
 const GLOBAL_SCOPE: &str = "g";
 const FUNCTION_SCOPE_PREFIX: &str = "f/";
 const LOCAL_SEPARATOR: &str = "::";
-
-
-
-
 
 /// Generates VM instructions for one module (the entry program or one
 /// function).
@@ -323,10 +319,10 @@ impl CodeGenerator {
         let mut entries = Vec::new();
 
         for (key, slot) in &self.symbols.slots {
-            if let Some(name) = key.strip_prefix(&prefix) {
-                if let Some(typ) = self.symbols.types.get(key) {
-                    entries.push((*slot, name.to_string(), typ.clone()));
-                }
+            if let Some(name) = key.strip_prefix(&prefix)
+                && let Some(typ) = self.symbols.types.get(key)
+            {
+                entries.push((*slot, name.to_string(), typ.clone()));
             }
         }
         entries.sort_by_key(|(slot, _, _)| *slot);
@@ -877,10 +873,8 @@ impl CodeGenerator {
                 ));
             }
         }
-        if !is_print {
-            if let Some(params) = self.symbols.functions.get(name).cloned() {
-                return self.emit_user_call(name, &params, arguments);
-            }
+        if !is_print && let Some(params) = self.symbols.functions.get(name).cloned() {
+            return self.emit_user_call(name, &params, arguments);
         }
 
         // VM builtin: the VM consumes argument pointers without releasing
@@ -962,6 +956,7 @@ impl CodeGenerator {
         arguments: &Option<Vec<Expression>>,
     ) -> Result<(), String> {
         match method {
+            /*More method will be mapped. */
             "concat" => {
                 let arguments = arguments.as_deref().unwrap_or(&[]);
                 if arguments.len() != 1 {

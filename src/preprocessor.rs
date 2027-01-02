@@ -34,10 +34,10 @@ impl Preprocessor {
     }
 
     fn preprocess_with_imports(&mut self, imported: &mut HashSet<PathBuf>) -> Result<(), String> {
-        if let Some(path) = &self.source_path {
-            if let Ok(canonical) = fs::canonicalize(path) {
-                imported.insert(canonical);
-            }
+        if let Some(path) = &self.source_path
+            && let Ok(canonical) = fs::canonicalize(path)
+        {
+            imported.insert(canonical);
         }
         self.remove_comments();
         self.process_imports(imported)
@@ -49,33 +49,33 @@ impl Preprocessor {
         for line in self.source.lines() {
             let trimmed = line.trim_start();
 
-            if let Some(rest) = trimmed.strip_prefix("@import") {
-                if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                    let target = Self::parse_import_target(rest)?;
-                    if target == "stdlib" {
-                        // The VM provides its standard library natively and
-                        // cnone does not have a separate stdlib source file.
-                        continue;
-                    }
-
-                    let path = self.resolve_import_path(&target)?;
-                    let canonical = fs::canonicalize(&path)
-                        .map_err(|error| format!("cannot resolve import `{target}`: {error}"))?;
-                    if imported.contains(&canonical) {
-                        continue;
-                    }
-                    let content = fs::read_to_string(&path)
-                        .map_err(|error| format!("cannot read import `{target}`: {error}"))?;
-
-                    imported.insert(canonical);
-                    let mut child = Preprocessor::with_path(&content, &path);
-                    child.preprocess_with_imports(imported)?;
-                    result.push_str(&child.source);
-                    if !result.ends_with('\n') {
-                        result.push('\n');
-                    }
+            if let Some(rest) = trimmed.strip_prefix("@import")
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                let target = Self::parse_import_target(rest)?;
+                if target == "stdlib" {
+                    // The VM provides its standard library natively and
+                    // cnone does not have a separate stdlib source file.
                     continue;
                 }
+
+                let path = self.resolve_import_path(&target)?;
+                let canonical = fs::canonicalize(&path)
+                    .map_err(|error| format!("cannot resolve import `{target}`: {error}"))?;
+                if imported.contains(&canonical) {
+                    continue;
+                }
+                let content = fs::read_to_string(&path)
+                    .map_err(|error| format!("cannot read import `{target}`: {error}"))?;
+
+                imported.insert(canonical);
+                let mut child = Preprocessor::with_path(&content, &path);
+                child.preprocess_with_imports(imported)?;
+                result.push_str(&child.source);
+                if !result.ends_with('\n') {
+                    result.push('\n');
+                }
+                continue;
             }
 
             if trimmed.starts_with('#') {

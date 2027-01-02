@@ -2,9 +2,6 @@ use std::collections::HashMap;
 
 use crate::types::Type;
 
-
-
-
 /// One lexical scope while generating code.
 #[derive(Clone)]
 pub struct ScopeFrame {

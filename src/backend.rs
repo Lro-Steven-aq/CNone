@@ -49,10 +49,10 @@ impl CompiledProgram {
     }
 
     pub fn write_to(&self, output: &Path) -> BackendResult<()> {
-        if let Some(parent) = output.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = output.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
         fs::write(output, &self.entry)?;
 
